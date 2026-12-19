@@ -127,8 +127,7 @@ function menuItemHtml(item) {
 function ingredientsHtml(ingredients) {
   if (!ingredients) return '';
 
-  const items = ingredients.split(/[,
-]/).map((s) => s.trim()).filter(Boolean);
+  const items = ingredients.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
   if (items.length === 0) return '';
 
   return `

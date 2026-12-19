@@ -7,6 +7,7 @@ use Saveurs\Controllers\AuthController;
 use Saveurs\Controllers\ConnectController;
 use Saveurs\Controllers\DriverController;
 use Saveurs\Controllers\MenuController;
+use Saveurs\Controllers\MonitoringController;
 use Saveurs\Controllers\OrderController;
 use Saveurs\Controllers\PaymentController;
 use Saveurs\Controllers\PushController;
@@ -14,6 +15,7 @@ use Saveurs\Controllers\RealtimeController;
 use Saveurs\Controllers\RestaurantController;
 use Saveurs\Controllers\WebAuthnController;
 use Saveurs\Middleware\AuthMiddleware;
+use Saveurs\Support\Log;
 use Slim\Factory\AppFactory;
 use Slim\Psr7\Factory\ResponseFactory;
 
@@ -27,19 +29,44 @@ $app->addBodyParsingMiddleware();
 
 // Les traces d'erreur (chemins serveur, requêtes SQL, structure interne) ne doivent jamais
 // être renvoyées au client — seul un APP_DEBUG=true explicite (dev local) les affiche.
+// Elles partent en revanche systématiquement dans api/storage/logs/app.log : sans logger
+// explicite, Slim se rabattait sur error_log() et les traces se perdaient selon l'hébergeur.
 $debug = ($_ENV['APP_DEBUG'] ?? 'false') === 'true';
-$app->addErrorMiddleware($debug, true, true);
+$app->addErrorMiddleware($debug, true, true, Log::app());
 
-// CORS pour le développement local (front et API sur des ports différents).
+// CORS en allowlist explicite : site web de production + origines de l'app native
+// Capacitor (Android sert en https://localhost, iOS en capacitor://localhost).
+// CORS_ORIGIN (historique, une origine) et CORS_ORIGINS (liste séparée par des virgules)
+// ajoutent des origines, typiquement le front local en développement
+// (http://localhost:5500 dans .env.example) — à ne pas mettre en production.
+// Jamais de '*' : les requêtes portent un jeton Authorization.
 $app->add(function ($request, $handler) {
     $response = $handler->handle($request);
-    $origin = $_ENV['CORS_ORIGIN'] ?? '';
+
+    $allowedOrigins = [
+        'https://ayo.jobivoire.com',
+        'https://localhost',
+        'capacitor://localhost',
+    ];
+    foreach (['CORS_ORIGIN', 'CORS_ORIGINS'] as $envKey) {
+        foreach (explode(',', $_ENV[$envKey] ?? '') as $origin) {
+            $origin = trim($origin);
+            if ($origin !== '' && $origin !== '*') {
+                $allowedOrigins[] = $origin;
+            }
+        }
+    }
+
+    $requestOrigin = $request->getHeaderLine('Origin');
+    if ($requestOrigin !== '' && in_array($requestOrigin, $allowedOrigins, true)) {
+        $response = $response->withHeader('Access-Control-Allow-Origin', $requestOrigin);
+    }
 
     return $response
-        ->withHeader('Access-Control-Allow-Origin', $origin)
         ->withHeader('Vary', 'Origin')
         ->withHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key')
         ->withHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS')
+        ->withHeader('Access-Control-Max-Age', '86400')
         ->withHeader('X-Content-Type-Options', 'nosniff')
         ->withHeader('X-Frame-Options', 'DENY')
         ->withHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -107,6 +134,17 @@ $app->group('/api/v1', function ($group) use ($auth) {
     $group->get('/admin/drivers', [AdminController::class, 'listDriversForKyc'])->add($auth('admin'));
     $group->get('/admin/drivers/{id}/kyc-document', [AdminController::class, 'kycDocument'])->add($auth('admin'));
     $group->patch('/admin/drivers/{id}/kyc', [AdminController::class, 'decideKyc'])->add($auth('admin'));
+
+    // Admin — supervision des transactions (paiements, virements, piste d'audit)
+    $group->get('/admin/metrics', [MonitoringController::class, 'metrics'])->add($auth('admin'));
+    $group->get('/admin/transactions', [MonitoringController::class, 'transactions'])->add($auth('admin'));
+    $group->get('/admin/payouts', [MonitoringController::class, 'payouts'])->add($auth('admin'));
+    $group->get('/admin/orders/{id}/events', [MonitoringController::class, 'orderEvents'])->add($auth('admin'));
+    $group->get('/admin/fraud-alerts', [MonitoringController::class, 'fraudAlerts'])->add($auth('admin'));
+    $group->patch('/admin/fraud-alerts/{id}', [MonitoringController::class, 'updateFraudAlert'])->add($auth('admin'));
+
+    // Sonde publique pour les monitors externes — aucune donnée métier exposée.
+    $group->get('/health', [MonitoringController::class, 'health']);
 
     // Paiement — CinetPay (mobile money, voir §5)
     $group->post('/payments/intent', [PaymentController::class, 'createIntent'])->add($auth('client'));

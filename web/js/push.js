@@ -1,4 +1,5 @@
 import { apiFetch } from './api.js';
+import { IS_NATIVE } from './config.js';
 
 function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -9,7 +10,9 @@ function urlBase64ToUint8Array(base64String) {
 }
 
 export function pushSupported() {
-  return 'serviceWorker' in navigator && 'PushManager' in window;
+  // Web Push uniquement : en natif Capacitor il faudra FCM/APNs (lot séparé),
+  // ne pas proposer un bouton qui ne peut pas aboutir dans la WebView.
+  return !IS_NATIVE && 'serviceWorker' in navigator && 'PushManager' in window;
 }
 
 /** true si l'utilisateur a déjà activé les notifications sur cet appareil. */
