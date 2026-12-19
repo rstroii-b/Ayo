@@ -1,0 +1,67 @@
+name: Contrôles Ayo
+
+# Contrôles statiques sur chaque push et chaque PR. Aussi appelé par le workflow
+# de déploiement web (workflow_call) : aucun déploiement si un contrôle échoue.
+on:
+  push:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Syntaxe JS/PHP, JSON, config API, schéma DB
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Syntaxe de tous les fichiers JS du front
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r -d '' file; do
+            node --check "$file"
+            count=$((count + 1))
+          done < <(find web/js scripts \( -name '*.js' -o -name '*.mjs' \) -print0)
+          echo "$count fichiers JS vérifiés"
+
+      - name: Résolution de l'URL d'API (web local, web prod, natif Capacitor)
+        run: node scripts/check-api-config.mjs
+
+      - name: Validation des fichiers JSON
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            python3 -m json.tool "$file" > /dev/null
+            echo "OK $file"
+          done < <(find . -name '*.json' -not -path './mobile/node_modules/*' -print0)
+
+      - name: PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer
+
+      - name: Syntaxe de tous les fichiers PHP de l'API
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r -d '' file; do
+            php -l "$file" > /dev/null
+            count=$((count + 1))
+          done < <(find api -name '*.php' -print0)
+          echo "$count fichiers PHP vérifiés"
+
+      - name: Cohérence composer.json / composer.lock
+        run: composer validate --working-dir=api --no-check-publish
+
+      - name: Cohérence schema.sql / migrations
+        run: python3 scripts/check-schema-coherence.py

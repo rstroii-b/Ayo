@@ -11,8 +11,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Le déploiement ne part que si tous les contrôles passent (syntaxe JS/PHP,
+  # JSON, config API, cohérence du schéma). C'est ce qui aurait bloqué l'erreur
+  # de syntaxe de restaurant.js déployée en production en septembre 2026.
+  checks:
+    name: Contrôles avant déploiement
+    uses: ./.github/workflows/checks.yml
+
   deploy:
     name: Deploy frontend to IONOS
+       needs: checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

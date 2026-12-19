@@ -1,5 +1,9 @@
 -- Saveurs — schéma MySQL 8 (InnoDB, utf8mb4)
 -- Correspond à la section 2 du document d'architecture.
+-- Installation neuve : ce fichier seul suffit, il intègre l'état final de toutes les
+-- migrations de database/migrations/ (001 + 2026_09_16/17). Ne pas appliquer ensuite
+-- les migrations sur une base créée par ce schéma (elles sont à passage unique).
+-- Base existante : appliquer les migrations manquantes, voir database/migrations/README.md.
 
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
@@ -16,6 +20,9 @@ CREATE TABLE users (
   first_name        VARCHAR(100) NOT NULL,
   last_name         VARCHAR(100) NOT NULL,
   role              ENUM('client','restaurant_owner','driver','admin') NOT NULL,
+  -- Compte désactivable (M-3) : un compte inactif ne peut plus se connecter ni renouveler son
+  -- jeton, ce qui coupe l'accès dans la durée de vie du jeton (30 min) sans rotation de secret.
+  is_active         TINYINT(1) NOT NULL DEFAULT 1,
   created_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uq_users_email (email)
@@ -73,6 +80,8 @@ CREATE TABLE restaurants (
   lng               DECIMAL(10,7) NOT NULL,
   cuisine_origine   VARCHAR(80) NULL,        -- ex: 'Sénégal', 'Côte d'Ivoire'
   photo_url         VARCHAR(255) NULL,       -- bannière affichée sur la fiche et la carte d'accueil
+  rating_avg        DECIMAL(2,1) NOT NULL DEFAULT 0.0, -- agrégat des avis (migration 001)
+  review_count      INT UNSIGNED NOT NULL DEFAULT 0,
   mobile_money_operator VARCHAR(20) NULL,    -- ex: OM_CI, MTN_CI, MOOV_CI, WAVE_CI
   mobile_money_number   VARCHAR(20) NULL,    -- format E.164
   commission_pct    DECIMAL(4,2) NOT NULL DEFAULT 20.00,
@@ -143,6 +152,13 @@ CREATE TABLE orders (
   delivery_fee_cents  INT UNSIGNED NOT NULL,
   tva_cents           INT UNSIGNED NOT NULL,
   total_cents         INT UNSIGNED NOT NULL,
+  -- État de l'encaissement, distinct de "status" qui ne décrit que la livraison : sans cette
+  -- colonne, répondre à "cette commande est-elle payée ?" imposait de fouiller order_events.
+  payment_status      ENUM('unpaid','paid','failed') NOT NULL DEFAULT 'unpaid',
+  paid_at             DATETIME NULL,
+  promo_code          VARCHAR(40) NULL,      -- code promo appliqué (migration 001)
+  discount_cents      INT UNSIGNED NOT NULL DEFAULT 0,
+  delivery_mode       ENUM('standard','express') NOT NULL DEFAULT 'standard',
   payment_intent_id   VARCHAR(64) NULL,     -- merchant_transaction_id CinetPay
   cinetpay_notify_token VARCHAR(255) NULL,  -- pour vérifier l'authenticité du webhook CinetPay
   cinetpay_payment_url VARCHAR(500) NULL,   -- pour renvoyer le même lien de paiement si le client recharge la page
@@ -156,10 +172,12 @@ CREATE TABLE orders (
   ready_at            DATETIME NULL,
   picked_up_at        DATETIME NULL,
   delivered_at        DATETIME NULL,
-  UNIQUE KEY uq_orders_idempotency (idempotency_key),
+  -- Unicité composite (L-2) : la même clé chez deux clients distincts ne doit pas se percuter.
+  UNIQUE KEY uq_orders_idempotency (client_id, idempotency_key),
   KEY ix_orders_restaurant_status (restaurant_id, status),
   KEY ix_orders_driver_status (driver_id, status),
   KEY ix_orders_client (client_id),
+  KEY ix_orders_payment_status (payment_status, created_at),
   CONSTRAINT fk_order_client FOREIGN KEY (client_id) REFERENCES users(id),
   CONSTRAINT fk_order_restaurant FOREIGN KEY (restaurant_id) REFERENCES restaurants(id),
   CONSTRAINT fk_order_driver FOREIGN KEY (driver_id) REFERENCES users(id)
@@ -215,6 +233,9 @@ CREATE TABLE payouts (
   KEY ix_payouts_driver (driver_id),
   KEY ix_payouts_restaurant (restaurant_id),
   KEY ix_payouts_order (order_id),
+  KEY ix_payouts_statut (statut, created_at),
+  -- Filet anti-double-virement (M-1) : au plus une ligne par bénéficiaire et par commande.
+  UNIQUE KEY uq_payouts_order_recipient (order_id, recipient_type),
   CONSTRAINT fk_payout_driver FOREIGN KEY (driver_id) REFERENCES users(id),
   CONSTRAINT fk_payout_restaurant FOREIGN KEY (restaurant_id) REFERENCES restaurants(id),
   CONSTRAINT fk_payout_order FOREIGN KEY (order_id) REFERENCES orders(id)
@@ -262,6 +283,102 @@ CREATE TABLE webauthn_challenges (
   CONSTRAINT fk_webauthn_challenge_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- ---------------------------------------------------------------
+-- Détection de fraude & journal de sécurité
+-- ---------------------------------------------------------------
+
+-- Journal des actions sensibles (inscription, connexion, commande, changement mobile money…)
+-- avec le contexte réseau. Alimente la détection multi-comptes (même IP / même empreinte) et
+-- l'investigation a posteriori. Volontairement séparé des logs fichier : requêtable en SQL.
+CREATE TABLE security_events (
+  id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id           BIGINT UNSIGNED NULL,
+  action            VARCHAR(40) NOT NULL,       -- ex: 'register', 'login', 'order_create', 'mobile_money_update'
+  ip                VARCHAR(45) NULL,           -- IPv4/IPv6
+  user_agent        VARCHAR(255) NULL,
+  meta_json         JSON NULL,
+  created_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_secevents_user (user_id, created_at),
+  KEY ix_secevents_ip (ip, created_at),
+  KEY ix_secevents_action (action, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Alertes de fraude levées par FraudDetector. Une alerte non résolue remonte dans le panel admin.
+CREATE TABLE fraud_alerts (
+  id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  type              VARCHAR(50) NOT NULL,       -- ex: 'mobile_money_reuse', 'gps_teleport', 'impossible_delivery'
+  severity          ENUM('low','medium','high') NOT NULL DEFAULT 'medium',
+  user_id           BIGINT UNSIGNED NULL,       -- acteur concerné (livreur, client, restaurateur)
+  order_id          BIGINT UNSIGNED NULL,
+  detail            VARCHAR(255) NOT NULL,
+  meta_json         JSON NULL,
+  status            ENUM('open','reviewed','dismissed') NOT NULL DEFAULT 'open',
+  created_at        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY ix_fraud_status (status, created_at),
+  KEY ix_fraud_type (type, created_at),
+  KEY ix_fraud_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------
+-- Promotions, avis & favoris (migration 001 intégrée au schéma)
+-- ---------------------------------------------------------------
+
+CREATE TABLE coupons (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  code VARCHAR(40) NOT NULL,
+  discount_type ENUM('percentage','fixed') NOT NULL DEFAULT 'percentage',
+  discount_value INT UNSIGNED NOT NULL,
+  max_discount_cents INT UNSIGNED NULL,
+  min_order_cents INT UNSIGNED NOT NULL DEFAULT 0,
+  usage_limit INT UNSIGNED NULL,
+  usage_count INT UNSIGNED NOT NULL DEFAULT 0,
+  starts_at DATETIME NULL,
+  expires_at DATETIME NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_coupons_code (code),
+  KEY ix_coupons_active_dates (is_active, starts_at, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE coupon_redemptions (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  coupon_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  order_id BIGINT UNSIGNED NOT NULL,
+  discount_cents INT UNSIGNED NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_coupon_order (coupon_id, order_id),
+  UNIQUE KEY uq_coupon_user_order (user_id, order_id),
+  CONSTRAINT fk_redemption_coupon FOREIGN KEY (coupon_id) REFERENCES coupons(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_redemption_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_redemption_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE restaurant_reviews (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  restaurant_id BIGINT UNSIGNED NOT NULL,
+  client_id BIGINT UNSIGNED NOT NULL,
+  order_id BIGINT UNSIGNED NOT NULL,
+  rating TINYINT UNSIGNED NOT NULL,
+  comment VARCHAR(1000) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_review_order (order_id),
+  KEY ix_reviews_restaurant (restaurant_id, created_at),
+  CONSTRAINT fk_review_restaurant FOREIGN KEY (restaurant_id) REFERENCES restaurants(id) ON DELETE CASCADE,
+  CONSTRAINT fk_review_client FOREIGN KEY (client_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_review_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE favorite_restaurants (
+  user_id BIGINT UNSIGNED NOT NULL,
+  restaurant_id BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, restaurant_id),
+  KEY ix_favorites_restaurant (restaurant_id),
+  CONSTRAINT fk_favorite_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_favorite_restaurant FOREIGN KEY (restaurant_id) REFERENCES restaurants(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- ---------------------------------------------------------------
@@ -272,3 +389,10 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- Abidjan déjà en place sur la base de prod (voir mémoire de déploiement).
 INSERT INTO delivery_zones (id, name, ville, currency, base_fee_cents, price_per_km_cents, min_fee_cents)
 VALUES (2, 'Abidjan', 'Abidjan', 'XOF', 50000, 15000, 100000);
+
+-- Coupons de démonstration (repris de la migration 001) : à désactiver/supprimer avant
+-- l'ouverture réelle si les promotions ne doivent pas être actives dès le lancement.
+INSERT IGNORE INTO coupons (code, discount_type, discount_value, max_discount_cents, min_order_cents, expires_at)
+VALUES
+  ('AYO10', 'percentage', 10, 3000, 5000, DATE_ADD(NOW(), INTERVAL 1 YEAR)),
+  ('SAVEURS', 'percentage', 15, 5000, 10000, DATE_ADD(NOW(), INTERVAL 1 YEAR));

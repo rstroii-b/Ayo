@@ -1,8 +1,5 @@
 import { getToken } from './api.js';
-
-const API_BASE_URL = ['localhost', '127.0.0.1'].includes(window.location.hostname)
-  ? 'http://localhost:8000/api/v1'
-  : 'https://api-ayo.jobivoire.com/api/v1';
+import { API_BASE_URL } from './config.js';
 
 let pusher = null;
 
