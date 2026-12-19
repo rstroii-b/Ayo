@@ -177,7 +177,7 @@ if (!orderId) {
 
   // Moment le plus pertinent pour proposer les notifications — ne redemande jamais si
   // déjà accepté ou refusé (le navigateur bloque de toute façon la re-demande).
-  if (pushSupported() && Notification.permission === 'default') {
+  if (pushSupported()) {
     subscribeToPush();
   }
 }

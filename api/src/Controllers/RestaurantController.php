@@ -205,14 +205,14 @@ final class RestaurantController
             $lat = (float) $params['lat'];
             $lng = (float) $params['lng'];
 
-            $select = "r.id, r.name, r.slug, r.cuisine_origine, r.photo_url, r.business_type, r.delivery_mode, r.lat, r.lng,
+            $select = "r.id, r.name, r.slug, r.cuisine_origine, r.photo_url, r.business_type, r.delivery_mode, r.rating_avg, r.review_count, r.lat, r.lng,
                 COALESCE(z.currency, 'XOF') AS currency, z.base_fee_cents, z.price_per_km_cents, z.min_fee_cents, z.surge_multiplier,
                 (6371 * acos(cos(radians(?)) * cos(radians(r.lat)) *
                 cos(radians(r.lng) - radians(?)) + sin(radians(?)) * sin(radians(r.lat)))) AS distance_km";
             $args = array_merge([$lat, $lng, $lat], $args);
             $orderBy = 'distance_km ASC';
         } else {
-            $select = "r.id, r.name, r.slug, r.cuisine_origine, r.photo_url, r.business_type, r.delivery_mode, r.lat, r.lng, COALESCE(z.currency, 'XOF') AS currency";
+            $select = "r.id, r.name, r.slug, r.cuisine_origine, r.photo_url, r.business_type, r.delivery_mode, r.rating_avg, r.review_count, r.lat, r.lng, COALESCE(z.currency, 'XOF') AS currency";
         }
 
         $sql = "SELECT {$select} FROM restaurants r LEFT JOIN delivery_zones z ON z.id = r.zone_id
@@ -337,7 +337,7 @@ final class RestaurantController
             // L-4 : endpoints publics (show/menu). On n'expose ni owner_id (identifiant interne
             // d'utilisateur) ni commission_pct (donnée commerciale confidentielle, variable par resto).
             'SELECT r.id, r.name, r.slug, r.adresse, r.lat, r.lng, r.cuisine_origine, r.photo_url, r.business_type,
-                    r.delivery_mode, COALESCE(z.currency, "XOF") AS currency
+                    r.delivery_mode, r.rating_avg, r.review_count, COALESCE(z.currency, "XOF") AS currency
              FROM restaurants r LEFT JOIN delivery_zones z ON z.id = r.zone_id
              WHERE r.id = ? AND r.is_active = 1'
         );

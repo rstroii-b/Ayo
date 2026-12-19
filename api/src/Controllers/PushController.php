@@ -59,4 +59,41 @@ final class PushController
 
         return JsonResponse::ok($response, ['unsubscribed' => true]);
     }
+
+    /** POST /push/device — enregistre le token natif (FCM/APNs) de l'appareil connecté. */
+    public function registerDevice(Request $request, Response $response): Response
+    {
+        $body = (array) $request->getParsedBody();
+        $platform = $body['platform'] ?? '';
+        $token = $body['token'] ?? '';
+
+        if (!in_array($platform, ['android', 'ios'], true) || !is_string($token) || $token === '' || strlen($token) > 512) {
+            return JsonResponse::error($response, 422, 'Token d’appareil invalide');
+        }
+
+        // Même garde que le Web Push : un token déjà rattaché à un autre compte
+        // n'est jamais réassigné silencieusement par un tiers.
+        Database::connection()->prepare(
+            'INSERT INTO device_tokens (user_id, platform, token) VALUES (?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+                platform = IF(user_id = VALUES(user_id), VALUES(platform), platform),
+                updated_at = IF(user_id = VALUES(user_id), NOW(), updated_at)'
+        )->execute([$request->getAttribute('user_id'), $platform, $token]);
+
+        return JsonResponse::ok($response, ['registered' => true], 201);
+    }
+
+    /** POST /push/device/unregister — retire le token natif (déconnexion, refus de permission). */
+    public function unregisterDevice(Request $request, Response $response): Response
+    {
+        $body = (array) $request->getParsedBody();
+        if (empty($body['token']) || !is_string($body['token'])) {
+            return JsonResponse::error($response, 422, 'token requis');
+        }
+
+        Database::connection()->prepare('DELETE FROM device_tokens WHERE token = ? AND user_id = ?')
+            ->execute([$body['token'], $request->getAttribute('user_id')]);
+
+        return JsonResponse::ok($response, ['unregistered' => true]);
+    }
 }
