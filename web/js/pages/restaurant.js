@@ -139,18 +139,19 @@ function ingredientsHtml(ingredients) {
 }
 
 function restaurantHeaderHtml(restaurant) {
-  const rating = Number(restaurant.rating ?? 4.8);
-  const reviews = Number(restaurant.review_count ?? 1200);
+  // Note réelle uniquement : sans avis, on n'affiche pas de note inventée.
+  const reviews = Number(restaurant.review_count ?? 0);
+  const rating = reviews > 0 ? Number(restaurant.rating_avg ?? 0) : null;
   const etaLow = Number(restaurant.eta_low_min ?? 20);
   const etaHigh = Number(restaurant.eta_high_min ?? 30);
   const deliveryFee = typeof restaurant.delivery_fee_cents !== 'undefined'
     ? formatMoney(restaurant.delivery_fee_cents)
-    : 'Livraison gratuite';
+    : 'Frais selon la distance';
 
   return `
     <h1 class="title" style="margin-bottom:4px;">${escapeHtml(restaurant.name)}</h1>
     <div class="restaurant-summary">
-      <span class="summary-pill rating">⭐ ${rating.toFixed(1)} · ${reviews.toLocaleString('fr-FR')} avis</span>
+      ${rating !== null ? `<span class="summary-pill rating">⭐ ${rating.toFixed(1)} · ${reviews.toLocaleString('fr-FR')} avis</span>` : ''}
       <span class="summary-pill">${escapeHtml(restaurant.cuisine_origine || 'Cuisine africaine')}</span>
       <span class="summary-pill">${etaLow}-${etaHigh} min</span>
       <span class="summary-pill">${deliveryFee}</span>
@@ -301,11 +302,11 @@ async function load() {
 
     document.getElementById('restaurant-header').innerHTML = restaurantHeaderHtml({
       ...restaurant,
-      rating: restaurant.rating ?? 4.8,
-      review_count: restaurant.review_count ?? 1200,
+      rating_avg: restaurant.rating_avg ?? 0,
+      review_count: restaurant.review_count ?? 0,
       eta_low_min: restaurant.eta_low_min ?? 20,
       eta_high_min: restaurant.eta_high_min ?? 30,
-      delivery_fee_cents: restaurant.delivery_fee_cents ?? 1500,
+      delivery_fee_cents: restaurant.delivery_fee_cents,
     });
 
     itemsById.clear();

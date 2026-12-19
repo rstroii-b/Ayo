@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Push APNs. "development" pour les builds de test ; Xcode basculera en
+	     "production" via le provisioning profile de distribution (TestFlight/App Store)
+	     une fois la capability Push Notifications activée sur l'App ID com.jobivoire.ayo. -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>

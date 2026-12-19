@@ -60,7 +60,7 @@ async function goOnline() {
   document.getElementById('online-switch').className = 'sw on';
   document.getElementById('online-label').textContent = 'En ligne';
 
-  if (pushSupported() && Notification.permission === 'default') {
+  if (pushSupported()) {
     subscribeToPush();
   }
 

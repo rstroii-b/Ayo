@@ -107,6 +107,7 @@ $app->group('/api/v1', function ($group) use ($auth) {
         ->add($auth('restaurant_owner'));
 
     // Commandes — authentifié, rôle vérifié dans le contrôleur selon la partie prenante
+    $group->post('/orders/quote', [OrderController::class, 'quote'])->add($auth('client'));
     $group->post('/orders', [OrderController::class, 'create'])->add($auth('client'));
     $group->get('/orders/mine', [OrderController::class, 'mine'])->add($auth('client'));
     $group->get('/recommendations/mine', [OrderController::class, 'recommendationForClient'])->add($auth('client'));
@@ -158,6 +159,8 @@ $app->group('/api/v1', function ($group) use ($auth) {
     $group->get('/push/vapid-key', [PushController::class, 'vapidKey']);
     $group->post('/push/subscribe', [PushController::class, 'subscribe'])->add($auth());
     $group->post('/push/unsubscribe', [PushController::class, 'unsubscribe'])->add($auth());
+    $group->post('/push/device', [PushController::class, 'registerDevice'])->add($auth());
+    $group->post('/push/device/unregister', [PushController::class, 'unregisterDevice'])->add($auth());
 
     // Temps réel — autorisation des canaux privés Pusher
     $group->post('/realtime/auth', [RealtimeController::class, 'auth'])->add($auth());

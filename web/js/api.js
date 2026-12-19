@@ -63,11 +63,13 @@ scheduleRefresh(getToken());
  * Petit client fetch — ajoute automatiquement le Bearer token et, pour les
  * POST, une clé d'idempotence (voir §3 du document d'architecture).
  */
-export async function apiFetch(path, { method = 'GET', body = null } = {}) {
+export async function apiFetch(path, { method = 'GET', body = null, idempotencyKey: providedKey = null } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (method === 'POST') headers['Idempotency-Key'] = idempotencyKey();
+  // Une clé fournie par l'appelant est réutilisée telle quelle (retry/double-clic
+  // d'une même tentative de commande) ; sinon chaque POST en génère une.
+  if (method === 'POST') headers['Idempotency-Key'] = providedKey ?? idempotencyKey();
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method,

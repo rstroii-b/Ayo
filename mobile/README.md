@@ -74,3 +74,28 @@ par densité ; iOS : `resources/icon.png` en 1024×1024 copié directement dans
 - [ ] Notifications push natives (APNs/FCM) — le Web Push actuel fonctionne dans la WebView
       Capacitor, mais des notifications 100% natives (icône, badge sur l'icône d'app) demandent
       le plugin `@capacitor/push-notifications` — pas encore ajouté
+
+## Notifications push natives (FCM / APNs)
+
+Plugin `@capacitor/push-notifications` installé et synchronisé (`npx cap sync`).
+Côté code tout est prêt : permission demandée après connexion, token envoyé à
+`POST /push/device`, tap sur notification → suivi de commande. Il manque les
+credentials, à fournir par le propriétaire des comptes (jamais commités) :
+
+### Android — Firebase Cloud Messaging
+1. Créer un projet Firebase, ajouter une app Android `com.jobivoire.ayo`.
+2. Télécharger `google-services.json` et le placer dans `mobile/android/app/`
+   (le build l'applique automatiquement s'il est présent ; sans lui, l'app
+   compile et le push reste simplement inactif).
+3. Côté serveur : générer une clé de compte de service (Paramètres du projet >
+   Comptes de service), la déposer hors webroot et renseigner `FCM_PROJECT_ID`
+   + `FCM_SERVICE_ACCOUNT_JSON` dans le `.env` de l'API.
+
+### iOS — APNs
+1. Compte Apple Developer : activer la capability **Push Notifications** sur
+   l'App ID `com.jobivoire.ayo` (l'entitlement `aps-environment` et le mode
+   background `remote-notification` sont déjà dans le projet).
+2. Créer une clé APNs (.p8) dans Certificates, Identifiers & Profiles > Keys.
+3. Côté serveur : déposer la .p8 hors webroot et renseigner `APNS_KEY_PATH`,
+   `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_ENV` (`sandbox` en test, `production`
+   pour TestFlight/App Store) dans le `.env` de l'API.

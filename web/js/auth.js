@@ -1,4 +1,5 @@
 import { apiFetch, setToken, clearToken } from './api.js';
+import { subscribeToPush } from './push.js';
 
 const USER_KEY = 'ayo_user';
 
@@ -19,6 +20,10 @@ export async function persistSession(token) {
   // /auth/me est la source de vérité pour le profil (nom, email...) — jamais dans le JWT.
   const profile = await apiFetch('/auth/me');
   localStorage.setItem(USER_KEY, JSON.stringify(profile));
+
+  // Permission notifications demandée juste après connexion (le token est
+  // rattaché au compte) ; silencieux si refusé ou canal non configuré.
+  subscribeToPush();
 
   return profile;
 }
